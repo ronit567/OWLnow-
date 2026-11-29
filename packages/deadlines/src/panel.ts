@@ -66,7 +66,7 @@ export interface Sections {
   events: PanelDeadline[];
   /** Items from sites that aren't courses. */
   other: PanelDeadline[];
-  /** Work ticked off or submitted on OWL. */
+  /** Work and tests ticked off, or submitted on OWL. Events stay where they are. */
   finished: PanelDeadline[];
   dueThisWeek: number;
   overdue: number;
@@ -87,7 +87,8 @@ export function sections(items: PanelDeadline[], done: Set<string>, now: Date): 
     work: groups,
     events: fromCourses.filter((d) => d.kind === "event" && d.due.getTime() >= now.getTime() && shownAt(d).getTime() < now.getTime() + 7 * DAY),
     other: items.filter((d) => !d.course && !isDone(d)),
-    finished: items.filter((d) => SUBMITTABLE.includes(d.kind) && isDone(d)),
+    // Tests count too: a ticked test leaves the list, so it has to show up here.
+    finished: items.filter((d) => d.kind !== "event" && isDone(d)),
     dueThisWeek: count("Today", "This week"),
     overdue: count("Overdue"),
   };
