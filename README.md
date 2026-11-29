@@ -19,7 +19,7 @@ npm run build        # website + extension (apps/extension/dist/chrome and dist/
 npm run typecheck
 ```
 
-Every pull request runs `npm run typecheck`, `npm test` and `npm run build` on GitHub. Run them yourself before you push to catch problems early.
+Every pull request runs `npm run typecheck`, `npm test` and `npm run build` on GitHub. A pre-push hook runs `npm run typecheck` and `npm test` before every push (a few seconds), and CI does the rest. `npm install` turns it on. To skip it once, use `git push --no-verify`.
 
 To try the side panel in Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and pick `apps/extension/dist/chrome`.
 
