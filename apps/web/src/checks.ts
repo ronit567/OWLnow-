@@ -42,12 +42,19 @@ export function standings(courses: StudentCourse[], picks: string[], except?: st
 const RANK: Record<Outcome, number> = { done: 0, "on-track": 1, check: 2, missing: 3 };
 const credits = (keys: string[]) => keys.reduce((t, k) => t + weightOf(k), 0);
 
+/** Checks one rule against a student's courses. "all" takes the worst result, "any" the best. */
 export function evaluate(rule: Rule, have: Map<string, Standing>): Result {
   if ("all" in rule) {
+    if (!rule.all.length) return { outcome: "done", reason: "Nothing required" };
     const results = rule.all.map((r) => evaluate(r, have));
-    return results.reduce((worst, r) => (RANK[r.outcome] > RANK[worst.outcome] || (RANK[r.outcome] === RANK[worst.outcome] && r.order) ? r : worst));
+    const worst = results.reduce((worst, r) => (RANK[r.outcome] > RANK[worst.outcome] || (RANK[r.outcome] === RANK[worst.outcome] && r.order) ? r : worst));
+    // Name every unmet part, so a student missing two courses hears about both.
+    const same = worst.outcome === "done" ? [] : results.filter((r) => r.outcome === worst.outcome);
+    return same.length > 1 ? { ...worst, reason: same.map((r) => r.reason).join("; "), order: same.some((r) => r.order) || undefined } : worst;
   }
   if ("any" in rule) {
+    // An empty choice is a data problem, so a person checks it rather than it blocking the student.
+    if (!rule.any.length) return { outcome: "check", reason: "No courses listed to choose from" };
     const results = rule.any.map((r) => evaluate(r, have));
     return results.reduce((best, r) => (RANK[r.outcome] < RANK[best.outcome] || (RANK[r.outcome] === RANK[best.outcome] && best.order) ? r : best));
   }
@@ -56,7 +63,8 @@ export function evaluate(rule: Rule, have: Map<string, Standing>): Result {
     const code = codeOf(rule.course);
     const s = have.get(rule.course);
     if (!s) return { outcome: "missing", reason: `Missing ${code}` };
-    if (rule.minMark) return { outcome: "check", reason: `Needs ${rule.minMark}% in ${code}` };
+    // OWLnow can't see marks, so any mark requirement is for the student to check.
+    if (rule.minMark) return { outcome: "check", reason: `Needs ${rule.minMark}% in ${code}`, ...(s === "planned" && { order: true }) };
     if (s === "done") return { outcome: "done", reason: `${code} done` };
     if (s === "current") return { outcome: "on-track", reason: `Finishing ${code} this year` };
     return { outcome: "on-track", reason: `Take ${code} first`, order: true };
@@ -64,10 +72,10 @@ export function evaluate(rule: Rule, have: Map<string, Standing>): Result {
   const counted = rule.from.filter((k) => have.has(k));
   const list = rule.from.map(codeOf).join(", ");
   if (credits(counted) < rule.credits) return { outcome: "missing", reason: `Needs ${fmt(rule.credits)} from ${list}` };
-  if (rule.minMark) return { outcome: "check", reason: `Needs ${rule.minMark}% in each` };
+  const notPlanned = counted.filter((k) => have.get(k) !== "planned");
+  if (rule.minMark) return { outcome: "check", reason: `Needs ${rule.minMark}% in each`, ...(credits(notPlanned) < rule.credits && { order: true }) };
   const done = counted.filter((k) => have.get(k) === "done");
   if (credits(done) >= rule.credits) return { outcome: "done", reason: `${fmt(rule.credits)} from ${list}` };
-  const notPlanned = counted.filter((k) => have.get(k) !== "planned");
   if (credits(notPlanned) >= rule.credits) return { outcome: "on-track", reason: "Finishing it this year" };
   const planned = counted.filter((k) => have.get(k) === "planned").map(codeOf);
   return { outcome: "on-track", reason: `Take ${planned.join(" or ")} first`, order: true };
