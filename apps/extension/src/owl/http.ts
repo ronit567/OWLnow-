@@ -12,6 +12,32 @@ export type Failure = {
 };
 export type Got<T> = { ok: true; data: T } | Failure;
 
+/** The most requests one read of OWL has in flight at once, however its readers nest. */
+export const MAX_IN_FLIGHT = 4;
+
+/**
+ * Wraps fetch so every caller shares one set of `max` slots. A request waits for a free slot,
+ * holds it until its body has downloaded, then wakes the next one waiting.
+ */
+export function limitFetch(get: typeof fetch, max = MAX_IN_FLIGHT): typeof fetch {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async (input, init) => {
+    // A woken caller can find its slot already taken by a newer one, so it checks again.
+    while (active >= max) await new Promise<void>((wake) => waiting.push(wake));
+    active++;
+    try {
+      const res = await get(input, init);
+      // Read the body inside the slot, so downloads count toward the limit too.
+      const body = res.body ? await res.arrayBuffer() : null;
+      return new Response(body, res);
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
+}
+
 /** GETs a path on OWL and parses the JSON. */
 export async function getJson<T>(get: typeof fetch, url: URL | string): Promise<Got<T>> {
   let res: Response;

@@ -287,6 +287,41 @@ describe("refreshOwl", () => {
     expect(saved.deadlines.last).toMatchObject({ ok: false, reason: "signed-out" });
     expect(saved.courses.last).toMatchObject({ ok: false, reason: "signed-out" });
   });
+
+  it("never has more than 4 requests to OWL in flight, with many courses and assignments", async () => {
+    const sites = [21, 22, 23, 24, 25, 26];
+    const folders = [1, 2, 3, 4, 5, 6];
+    const routes: Record<string, () => Response> = {
+      "/d2l/api/lp/1.50/enrollments/myenrollments/": () =>
+        json({
+          PagingInfo: { Bookmark: null, HasMoreItems: false },
+          Items: sites.map((id) => ({
+            OrgUnit: { Id: id, Name: `COMPSCI ${id}10A 001 LEC FW26: COURSE ${id}`, Code: null },
+          })),
+        }),
+    };
+    for (const site of sites) {
+      routes[`/d2l/api/le/1.80/${site}/dropbox/folders/`] = () =>
+        json(folders.map((Id) => ({ Id, Name: `Lab ${Id}`, DueDate: "2026-11-27T04:59:00.000Z" })));
+      for (const id of folders)
+        routes[`/d2l/api/le/1.80/${site}/dropbox/folders/${id}/submissions/mysubmissions/`] = () =>
+          json([]);
+    }
+    const fake = owl(routes);
+    let active = 0;
+    let peak = 0;
+    const slow = (async (input: URL) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 1));
+      active--;
+      return fake.get(input);
+    }) as typeof fetch;
+
+    const saved = await refreshOwl(memoryStorage(), slow, NOW);
+    expect(saved.deadlines.deadlines).toHaveLength(sites.length * folders.length);
+    expect(peak).toBe(4);
+  });
 });
 
 describe("toStored and fromStored", () => {

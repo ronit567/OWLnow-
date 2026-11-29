@@ -13,7 +13,7 @@ import {
   type OwlCourse,
   type ReadResult,
 } from "./courses";
-import { readVersions } from "./http";
+import { limitFetch, readVersions } from "./http";
 
 export const COURSES_KEY = "owlCourses";
 export const DEADLINES_KEY = "owlDeadlines";
@@ -192,12 +192,14 @@ export interface SavedOwl {
 /**
  * One read of OWL: the API versions, then the enrollments once, which give both the course list
  * and the sites whose assignments are read. Each result is saved; a failure keeps the last lists.
+ * Every request shares one limit, so OWL never sees more than MAX_IN_FLIGHT from us at once.
  */
 export async function refreshOwl(
   storage: Storage,
-  get: typeof fetch = fetch,
+  fetchOwl: typeof fetch = fetch,
   now = new Date(),
 ): Promise<SavedOwl> {
+  const get = limitFetch(fetchOwl);
   const versions = await readVersions(get);
   const enrollments = versions.ok
     ? await readEnrollments(get, versions.lp)
