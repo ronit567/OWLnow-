@@ -12,6 +12,7 @@
     "build": "npm run build -w @owlnow/web && npm run build -w @owlnow/extension",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
+    "prepare": "node scripts/install-hooks.mjs",
     "scrape:courses": "npm run courses -w @owlnow/scraper --",
     "scrape:modules": "npm run modules -w @owlnow/scraper --"
   },

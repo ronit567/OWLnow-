@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs typecheck and tests before every push, so broken code never reaches a pull request.
+# Takes a few seconds. The build is left to CI (.github/workflows/ci.yml), which runs all three.
+#
+# It checks the files as they are on disk, including changes you haven't committed.
+# To skip it once: git push --no-verify
+
+echo "pre-push: running typecheck and tests..."
+
+if ! npm run typecheck --silent; then
+  echo "pre-push: typecheck failed. Fix it, or skip once with: git push --no-verify" >&2
+  exit 1
+fi
+
+if ! npm test --silent; then
+  echo "pre-push: tests failed. Fix them, or skip once with: git push --no-verify" >&2
+  exit 1
+fi
+
+echo "pre-push: all checks passed."
