@@ -1,6 +1,8 @@
 // The side panel. Courses and deadlines come from the background worker's OWL reads, through
 // extension storage (only assignments so far).
-// Ticks and reminder settings are kept in this page's localStorage.
+// Ticks are kept in chrome.storage.local so the background worker can see them; reminder settings
+// and the welcome card are still in this page's localStorage. Ticks from before that move (in
+// localStorage) aren't carried over.
 import {
   DEFAULT_REMINDERS,
   KIND_LABEL,
@@ -31,6 +33,7 @@ import {
   type SavedDeadlines,
   type SavedOwl,
 } from "./owl/store";
+import { TICKS_KEY, idsIn, loadTicks, tickSaver } from "./owl/ticks";
 
 declare const __PLANNER_URL__: string;
 
@@ -60,7 +63,15 @@ function write(key: string, value: unknown) {
   }
 }
 
-const done = new Set(read<string[]>("owlnow-done", []));
+/** Ticked deadline ids, from chrome.storage.local. */
+let done = new Set<string>();
+/**
+ * The deadline list waits for ticks to load, so ticked work doesn't flash in the list first. If they
+ * can't load, ticking stays off: ticking from an empty start would hide what was really ticked.
+ */
+let ticksState: "loading" | "ready" | "failed" = "loading";
+/** Saves ticks one after another, so two quick ticks can't lose the first. */
+const saver = tickSaver(chrome.storage.local);
 const reminders = read<ReminderSettings>("owlnow-reminders", DEFAULT_REMINDERS);
 
 const $ = <T extends HTMLElement>(id: string) =>
@@ -89,13 +100,34 @@ function item(d: PanelDeadline): HTMLLIElement {
   const box = el("input", "check");
   box.type = "checkbox";
   box.checked = isDone(d);
-  box.disabled = d.submitted === true;
-  box.title = d.submitted ? "Submitted on OWL" : "Mark as done";
+  box.disabled = d.submitted === true || ticksState !== "ready";
+  box.title = d.submitted
+    ? "Submitted on OWL"
+    : ticksState === "ready"
+      ? "Mark as done"
+      : "Ticking is off: your ticks couldn't be loaded";
   box.addEventListener("change", () => {
-    if (box.checked) done.add(d.id);
+    const ticked = box.checked;
+    // Show it straight away, then save just this one change.
+    if (ticked) done.add(d.id);
     else done.delete(d.id);
-    write("owlnow-done", [...done]);
     render();
+    saver
+      .save(d.id, ticked)
+      .then((saved) => {
+        // Only the last of several quick ticks has the full picture; earlier ones would undo
+        // ticks still being saved.
+        if (saver.busy()) return;
+        done = saved;
+        render();
+      })
+      .catch((err: unknown) => {
+        console.error("OWLnow: couldn't save the tick", err);
+        // Put it back, so the panel doesn't show a tick that wasn't saved.
+        if (ticked) done.delete(d.id);
+        else done.add(d.id);
+        render();
+      });
   });
 
   const top = el("div", "item-top");
@@ -165,15 +197,23 @@ function renderOwl() {
 function render() {
   now = new Date();
   renderOwl();
+  // Deadlines wait for ticks, a moment after the panel opens.
+  if (ticksState === "loading") return;
 
   const s = sections(DEADLINES, done, now);
+  // Without ticks, the counts and week dots would include work that's really ticked off.
+  const counted = ticksState === "ready";
   $("today").textContent = formatToday(now);
   const headline = $("headline");
   headline.replaceChildren(
-    document.createTextNode(`${s.dueThisWeek} due this week`),
+    document.createTextNode(
+      counted ? `${s.dueThisWeek} due this week` : "Ticks couldn't be loaded",
+    ),
   );
-  if (s.overdue) headline.append(el("span", "overdue", `${s.overdue} overdue`));
+  if (counted && s.overdue)
+    headline.append(el("span", "overdue", `${s.overdue} overdue`));
 
+  $("week").hidden = !counted;
   $("week").replaceChildren(
     ...weekStrip(DEADLINES, done, now).map((day) => {
       const tile = el("div", day.today ? "day today" : "day");
@@ -194,6 +234,14 @@ function render() {
 
   const main = $("work");
   main.replaceChildren();
+  if (ticksState === "failed")
+    main.append(
+      el(
+        "p",
+        "empty",
+        "Your ticks couldn't be loaded, so ticking is off. Close and reopen the panel to try again.",
+      ),
+    );
   for (const [name, items] of s.work) {
     const heading = el(
       "h2",
@@ -306,15 +354,20 @@ $("read").addEventListener("click", async () => {
 // whatever it saves.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  const owlRead = Boolean(changes[COURSES_KEY] || changes[DEADLINES_KEY]);
   if (changes[COURSES_KEY])
     owl = (changes[COURSES_KEY].newValue as SavedCourses | undefined) ?? null;
   if (changes[DEADLINES_KEY])
     setDeadlines(
       (changes[DEADLINES_KEY].newValue as SavedDeadlines | undefined) ?? null,
     );
-  if (!changes[COURSES_KEY] && !changes[DEADLINES_KEY]) return;
-  readError = null;
-  render();
+  if (owlRead) readError = null;
+  // Ticks can change from another open panel (another window), so follow those too. While this
+  // panel is still saving, skip them: they're from its own earlier saves, and the last save
+  // brings in everything anyway.
+  const ticked = Boolean(changes[TICKS_KEY]) && !saver.busy();
+  if (ticked) done = new Set(idsIn(changes[TICKS_KEY].newValue));
+  if (owlRead || ticked) render();
 });
 Promise.all([
   loadCourses(chrome.storage.local),
@@ -324,6 +377,16 @@ Promise.all([
   setDeadlines(saved);
   render();
 });
+loadTicks(chrome.storage.local)
+  .then((ticks) => {
+    done = ticks;
+    ticksState = "ready";
+  })
+  .catch((err: unknown) => {
+    console.error("OWLnow: couldn't load ticks", err);
+    ticksState = "failed";
+  })
+  .finally(render);
 // Keeps "Read 5 min ago" and the due dates current while the panel stays open.
 setInterval(render, 60_000);
 $("ics").addEventListener("click", exportIcs);
