@@ -1,7 +1,8 @@
-// The side panel. Deadlines will come from the OWL reader, which isn't built yet, so it shows samples.
+// The side panel. Courses and deadlines come from the background worker's OWL reads, through
+// extension storage (only assignments so far).
 // Ticks are kept in chrome.storage.local so the background worker can see them; reminder settings
-// and the welcome card are still in this page's localStorage. Ticks that were in localStorage
-// before aren't carried over: the panel never had real deadlines, so there are none to keep.
+// and the welcome card are still in this page's localStorage. Ticks from before that move (in
+// localStorage) aren't carried over.
 import {
   DEFAULT_REMINDERS,
   KIND_LABEL,
@@ -20,23 +21,31 @@ import {
 } from "@owlnow/deadlines";
 import {
   COURSES_KEY,
+  DEADLINES_KEY,
   READ_COURSES,
   byYear,
   courseLabel,
+  fromStored,
   loadCourses,
+  loadDeadlines,
   readStatus,
   type SavedCourses,
+  type SavedDeadlines,
+  type SavedOwl,
 } from "./owl/store";
 import { TICKS_KEY, idsIn, loadTicks, tickSaver } from "./owl/ticks";
-import { sampleDeadlines } from "./owl/sample-deadlines";
 
 declare const __PLANNER_URL__: string;
 
 /** Updated on every render, so "due tomorrow" stays right in a panel left open overnight. */
 let now = new Date();
-/** Samples until the OWL deadline reader is built. */
-const DEADLINES: PanelDeadline[] = sampleDeadlines(now);
-const USING_SAMPLES = true;
+/** The deadlines the background worker last read from OWL. */
+let deadlines: SavedDeadlines | null = null;
+let DEADLINES: PanelDeadline[] = [];
+function setDeadlines(saved: SavedDeadlines | null) {
+  deadlines = saved;
+  DEADLINES = fromStored(saved?.deadlines ?? []);
+}
 
 function read<T>(key: string, fallback: T): T {
   try {
@@ -154,7 +163,10 @@ const list = (target: HTMLElement, items: PanelDeadline[]) =>
   target.replaceChildren(...items.map(item));
 
 function renderOwl() {
-  const status = readStatus(owl, now);
+  // Both lists come from the same read. Show the assignments' failure when only they failed.
+  const latest =
+    owl?.last.ok && deadlines && !deadlines.last.ok ? deadlines : owl;
+  const status = readStatus(latest, now);
   $("read-status").textContent = reading
     ? "Reading…"
     : readError
@@ -164,7 +176,8 @@ function renderOwl() {
     .querySelector(".live")
     ?.classList.toggle("on", status.live && !reading && !readError);
   $("read").title =
-    readError ?? (owl && !owl.last.ok ? owl.last.detail : "Read OWL now");
+    readError ??
+    (latest && !latest.last.ok ? latest.last.detail : "Read OWL now");
   $("signed-out").hidden = !status.signedOut;
 
   const courses = byYear(owl?.courses ?? []);
@@ -323,37 +336,46 @@ $("read").addEventListener("click", async () => {
   readError = null;
   renderOwl();
   try {
-    const saved: SavedCourses | null = await chrome.runtime.sendMessage({
+    const saved: SavedOwl | null = await chrome.runtime.sendMessage({
       type: READ_COURSES,
     });
-    if (saved) owl = saved;
-    else readError = "The read failed before it could be saved";
+    if (saved) {
+      owl = saved.courses;
+      setDeadlines(saved.deadlines);
+    } else readError = "The read failed before it could be saved";
   } catch (err) {
     readError = `Couldn't ask the background to read: ${String(err)}`;
   } finally {
     reading = false;
-    renderOwl();
-  }
-});
-// The background worker also reads on its own (at startup), so follow whatever it saves.
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local") return;
-  if (changes[COURSES_KEY]) {
-    owl = (changes[COURSES_KEY].newValue as SavedCourses | undefined) ?? null;
-    readError = null;
-    renderOwl();
-  }
-  // Ticks can change from another open panel (another window), so follow those too. While this
-  // panel is still saving, skip them: they're from its own earlier saves, and the last save
-  // brings in everything anyway.
-  if (changes[TICKS_KEY] && !saver.busy()) {
-    done = new Set(idsIn(changes[TICKS_KEY].newValue));
     render();
   }
 });
-loadCourses(chrome.storage.local).then((saved) => {
-  owl = saved;
-  renderOwl();
+// The background worker also reads on its own (at startup and every 30 minutes), so follow
+// whatever it saves.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  const owlRead = Boolean(changes[COURSES_KEY] || changes[DEADLINES_KEY]);
+  if (changes[COURSES_KEY])
+    owl = (changes[COURSES_KEY].newValue as SavedCourses | undefined) ?? null;
+  if (changes[DEADLINES_KEY])
+    setDeadlines(
+      (changes[DEADLINES_KEY].newValue as SavedDeadlines | undefined) ?? null,
+    );
+  if (owlRead) readError = null;
+  // Ticks can change from another open panel (another window), so follow those too. While this
+  // panel is still saving, skip them: they're from its own earlier saves, and the last save
+  // brings in everything anyway.
+  const ticked = Boolean(changes[TICKS_KEY]) && !saver.busy();
+  if (ticked) done = new Set(idsIn(changes[TICKS_KEY].newValue));
+  if (owlRead || ticked) render();
+});
+Promise.all([
+  loadCourses(chrome.storage.local),
+  loadDeadlines(chrome.storage.local),
+]).then(([courses, saved]) => {
+  owl = courses;
+  setDeadlines(saved);
+  render();
 });
 loadTicks(chrome.storage.local)
   .then((ticks) => {
@@ -365,7 +387,6 @@ loadTicks(chrome.storage.local)
     ticksState = "failed";
   })
   .finally(render);
-$("sample-note").hidden = !USING_SAMPLES;
 // Keeps "Read 5 min ago" and the due dates current while the panel stays open.
 setInterval(render, 60_000);
 $("ics").addEventListener("click", exportIcs);
